@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slice-of-life silent short sample: Face Down</title>
+<style>
+  html, body { margin: 0; background: #000; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100vw; max-height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+// Slice-of-life silent short starter. Original code. Frame = f(t). No narration: action + captions + Foley.
+// URL: ?aspect=16:9|9:16 &mood=night|warm   (two moods of the same style, same story)
+// Story: scrolling in bed -> time passes (big time card) -> phone goes face down -> lamp off -> lies down.
+(function () {
+  const Q = new URLSearchParams(location.search);
+  const PORTRAIT = Q.get('aspect') === '9:16';
+  const CAPTURE = Q.get('capture') === '1';
+  const MOOD = Q.get('mood') === 'warm' ? 'warm' : 'night';
+  const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+  const FPS = 30, DURATION = 16;
+  const stage = document.getElementById('stage'); stage.width = W; stage.height = H;
+  const ctx = stage.getContext('2d');
+
+  // ---------- two moods ----------
+  const MOODS = {
+    night: { wall: '#101b30', wallHi: '#16264a', trim: '#0b1424', floor: '#0a1220', frame: '#1f2f50', sheet: '#2b3f68', blanket: '#24365c', pillow: '#3d5684',
+      stand: '#1c2a47', lampShade: '#2f4570', lampOn: 'rgba(160,200,255,0.20)', sky: '#0b1630', moon: '#d6e6ff', moonLight: 'rgba(150,190,255,0.16)',
+      figure: '#eaf4ff', glow: 'rgba(120,215,255,0.55)', edge: null, phone: '#c8eeff', accent: '#7fe3ff', text: '#ffffff', textEdge: 'rgba(5,12,28,0.9)', dimTo: 'rgba(4,8,20,0.45)' },
+    warm: { wall: '#c99d72', wallHi: '#d6ad83', trim: '#a9794f', floor: '#7d5034', frame: '#6b3f2a', sheet: '#f1e0c3', blanket: '#c8664a', pillow: '#fff3dd',
+      stand: '#8a5a3a', lampShade: '#f3c98c', lampOn: 'rgba(255,196,110,0.30)', sky: '#27325a', moon: '#f6efd8', moonLight: 'rgba(255,230,190,0.10)',
+      figure: '#fffaf2', glow: 'rgba(255,214,150,0.45)', edge: 'rgba(110,60,25,0.45)', phone: '#e8f6ff', accent: '#ffb54a', text: '#fffaf0', textEdge: 'rgba(60,30,12,0.88)', dimTo: 'rgba(40,20,10,0.42)' },
+  };
+  const M = MOODS[MOOD];
+
+  // ---------- helpers ----------
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const ease = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  const easeOut = k => 1 - Math.pow(1 - k, 3);
+  const back = k => { const c = 1.7; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+  function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+  // ---------- layout per aspect (native, not a crop) ----------
+  const L = PORTRAIT ? {
+    s: 1.25, floorY: 1500, bed: { x: 90, y: 1335, w: 700, h: 110 }, stand: { x: 800, y: 1270, w: 190, h: 230 },
+    lamp: { x: 895, y: 1270 }, win: { x: 170, y: 560, w: 420, h: 460 }, clock: { x: 800, y: 690, r: 70 },
+    hip: { x: 470, y: 1335 }, card: { x: W / 2, y: 360 }, capY: 1720, pillow: { x: 130, y: 1270 },
+  } : {
+    s: 1.0, floorY: 900, bed: { x: 330, y: 768, w: 820, h: 92 }, stand: { x: 1170, y: 700, w: 170, h: 200 },
+    lamp: { x: 1255, y: 700 }, win: { x: 1450, y: 170, w: 330, h: 380 }, clock: { x: 980, y: 260, r: 58 },
+    hip: { x: 830, y: 768 }, card: { x: 520, y: 260 }, capY: 1010, pillow: { x: 370, y: 718 },
+  };
+
+  // ---------- timeline (the single cue source for picture, captions and sound) ----------
+  const CUES = {
+    scroll: [0.0, 4.0], passage: [4.0, 7.6], lower: [7.8, 8.5], reachStand: [8.6, 9.5], place: 9.6, release: [9.7, 10.2],
+    reachLamp: [10.6, 11.4], pull: 11.5, retract: [11.6, 12.2], lie: [12.4, 13.8], hold: [13.8, 16.0],
+  };
+  const CAPS = [
+    { s: 0.5, e: 3.9, lines: ['Just one more.'], key: ['one', 'more.'] },
+    { s: 4.3, e: 7.6, lines: ['One more', 'became ninety minutes.'], key: ['ninety'] },
+    { s: 8.6, e: 12.2, lines: ['Tonight, the screen', 'goes face down.'], key: ['face', 'down.'] },
+    { s: 13.2, e: 16.0, lines: ['Sleep wins this one.'], key: ['Sleep'] },
+  ];
+  // sfx: library names (whoosh pop click riser sub-drop chime paper tick swell thud) with gain_db (dB).
+  // `gain` is LINEAR 0..1, so a dB number there silences the cue. Room tone and music belong in the bed.
+  const EVENTS = [
+    { t: 0.9, sfx: 'tick', gain_db: -20 }, { t: 2.1, sfx: 'tick', gain_db: -20 }, { t: 3.3, sfx: 'tick', gain_db: -20 },   // scroll ticks
+    { t: 4.0, sfx: 'whoosh', gain_db: -14 }, { t: 7.6, sfx: 'sub-drop', gain_db: -14 },                                      // time passes, music drop
+    { t: 9.6, sfx: 'click', gain_db: -8 }, { t: 11.5, sfx: 'click', gain_db: -8 },                                            // phone on wood, lamp chain
+    { t: 12.6, sfx: 'paper', gain_db: -14 }, { t: 13.2, sfx: 'chime', gain_db: -12 },                                         // sheet rustle, resolve
+  ];
+
+  // ---------- figure: solid white, faceless, rounded; composed offscreen, then glowed once ----------
+  const figC = mk(W, H), fg = figC.getContext('2d');
+  const BL = { torso: 150, upper: 88, lower: 82, thigh: 108, shin: 104, head: 50 };
+  function ik(a, b, l1, l2, bend) { const dx = b[0] - a[0], dy = b[1] - a[1]; const d = Math.min(Math.hypot(dx, dy), l1 + l2 - 0.5); const ang = Math.atan2(dy, dx); const c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1); const k = ang + bend * Math.acos(c); return [a[0] + Math.cos(k) * l1, a[1] + Math.sin(k) * l1]; }
+  function stroke(c, pts, w) { c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.stroke(); }
+  // o: hip [x,y], torso angle (rad from vertical; + leans right/forward, - leans back/left), head tilt,
+  //    hands [[x,y] near, [x,y] far] world targets, feet [[x,y],[x,y]] world targets, knee bend sign
+  function figurePose(o) {
+    const s = L.s, a = o.torso;
+    const hip = o.hip, neck = [hip[0] + Math.sin(a) * BL.torso * s, hip[1] - Math.cos(a) * BL.torso * s];
+    const sh = [lerp(hip[0], neck[0], 0.86), lerp(hip[1], neck[1], 0.86)];
+    const ha = a + (o.head || 0);
+    const head = [neck[0] + Math.sin(ha) * (BL.head + 14) * s, neck[1] - Math.cos(ha) * (BL.head + 14) * s];
+    const knees = o.feet.map(f => ik(hip, f, BL.thigh * s, BL.shin * s, o.kneeBend || -1));
+    const elbows = o.hands.map(h => ik(sh, h, BL.upper * s, BL.lower * s, o.elbowBend || 1));
+    return { hip, neck, sh, head, knees, elbows };
+  }
+  function drawFigure(o) {
+    const p = figurePose(o), s = L.s;
+    fg.clearRect(0, 0, W, H);
+    fg.strokeStyle = M.figure; fg.fillStyle = M.figure;
+    stroke(fg, [o.hip, p.knees[1], o.feet[1]], 40 * s); stroke(fg, [p.sh, p.elbows[1], o.hands[1]], 32 * s);
+    stroke(fg, [o.hip, p.neck], 64 * s);                                                       // torso capsule
+    fg.beginPath(); fg.ellipse(o.hip[0], o.hip[1] - 6 * s, 40 * s, 30 * s, o.torso, 0, Math.PI * 2); fg.fill();
+    stroke(fg, [o.hip, p.knees[0], o.feet[0]], 42 * s); stroke(fg, [p.sh, p.elbows[0], o.hands[0]], 34 * s);
+    fg.beginPath(); fg.arc(p.head[0], p.head[1], BL.head * s, 0, Math.PI * 2); fg.fill();
+    // composite: glow pass, then the crisp silhouette, then an optional thin edge for light walls
+    ctx.save(); ctx.shadowColor = M.glow; ctx.shadowBlur = 34 * s; ctx.drawImage(figC, 0, 0); ctx.restore();
+    ctx.drawImage(figC, 0, 0);
+    if (M.edge) { ctx.save(); ctx.globalCompositeOperation = 'destination-over'; ctx.shadowColor = M.edge; ctx.shadowBlur = 6; ctx.drawImage(figC, 0, 0); ctx.restore(); }
+    return p;
+  }
+
+  // ---------- room ----------
+  const R = mulberry32(5);
+  const STARS = Array.from({ length: 26 }, () => [R(), R()]);
+  function room(t, lampK) {
+    const s = L.s;
+    ctx.fillStyle = M.wall; ctx.fillRect(0, 0, W, H);
+    // wall texture: soft vertical bands (wallpaper) at low contrast
+    ctx.fillStyle = M.wallHi; ctx.globalAlpha = 0.35;
+    for (let x = 0; x < W; x += 120 * s) ctx.fillRect(x, 0, 46 * s, L.floorY);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = M.trim; ctx.fillRect(0, L.floorY - 24 * s, W, 24 * s);
+    ctx.fillStyle = M.floor; ctx.fillRect(0, L.floorY, W, H - L.floorY);
+    ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 3;
+    for (let k = 0; k < 6; k++) { const y = L.floorY + 30 + k * k * 12; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // window with night sky and moon
+    const w = L.win;
+    ctx.fillStyle = M.trim; rr(ctx, w.x - 18, w.y - 18, w.w + 36, w.h + 36, 14); ctx.fill();
+    ctx.fillStyle = M.sky; ctx.fillRect(w.x, w.y, w.w, w.h);
+    ctx.fillStyle = '#ffffff'; STARS.forEach(([a, b], i) => { ctx.globalAlpha = 0.4 + 0.4 * ((i * 37) % 10) / 10; ctx.fillRect(w.x + a * w.w, w.y + b * w.h * 0.7, 3, 3); }); ctx.globalAlpha = 1;
+    ctx.fillStyle = M.moon; ctx.beginPath(); ctx.arc(w.x + w.w * 0.68, w.y + w.h * 0.3, 40 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = M.sky; ctx.beginPath(); ctx.arc(w.x + w.w * 0.68 + 18 * s, w.y + w.h * 0.3 - 10 * s, 36 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = M.trim; ctx.lineWidth = 14 * s; ctx.beginPath(); ctx.moveTo(w.x + w.w / 2, w.y); ctx.lineTo(w.x + w.w / 2, w.y + w.h); ctx.moveTo(w.x, w.y + w.h * 0.5); ctx.lineTo(w.x + w.w, w.y + w.h * 0.5); ctx.stroke();
+    // curtain
+    ctx.fillStyle = MOOD === 'warm' ? '#b4573e' : '#22355e';
+    ctx.beginPath(); ctx.moveTo(w.x - 40, w.y - 30); ctx.quadraticCurveTo(w.x + 30, w.y + w.h * 0.5, w.x - 10, w.y + w.h + 40); ctx.lineTo(w.x - 60, w.y + w.h + 40); ctx.lineTo(w.x - 60, w.y - 30); ctx.fill();
+    // wall clock: hands spin during the time passage, then settle
+    const c = L.clock, pass = ease(seg(t, CUES.passage[0], CUES.passage[1]));
+    const minutes = 4 + pass * 93;                                     // 12:04 -> 1:37
+    ctx.fillStyle = M.trim; ctx.beginPath(); ctx.arc(c.x, c.y, c.r + 8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = MOOD === 'warm' ? '#fff5e4' : '#d7e3f7'; ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#1a2236'; ctx.lineCap = 'round';
+    const ma = minutes / 60 * Math.PI * 2, ha = (minutes / 60) / 12 * Math.PI * 2;
+    ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x + Math.sin(ma) * c.r * 0.78, c.y - Math.cos(ma) * c.r * 0.78); ctx.stroke();
+    ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(c.x + Math.sin(ha) * c.r * 0.5, c.y - Math.cos(ha) * c.r * 0.5); ctx.stroke();
+    // bed: frame, mattress, pillow, blanket
+    const b = L.bed;
+    ctx.fillStyle = M.frame; rr(ctx, b.x - 40 * s, b.y - 220 * s, 60 * s, 220 * s + b.h + 60 * s, 18 * s); ctx.fill();          // headboard (left)
+    ctx.fillStyle = M.frame; ctx.fillRect(b.x, b.y + b.h - 10 * s, b.w, 40 * s);
+    ctx.fillRect(b.x + 10 * s, b.y + b.h + 20 * s, 26 * s, L.floorY - (b.y + b.h + 20 * s)); ctx.fillRect(b.x + b.w - 36 * s, b.y + b.h + 20 * s, 26 * s, L.floorY - (b.y + b.h + 20 * s));
+    ctx.fillStyle = M.sheet; rr(ctx, b.x, b.y, b.w, b.h, 26 * s); ctx.fill();
+    ctx.fillStyle = M.pillow; rr(ctx, L.pillow.x, L.pillow.y, 190 * s, 70 * s, 32 * s); ctx.fill();
+    ctx.fillStyle = M.blanket; rr(ctx, b.x + b.w * 0.18, b.y + 14 * s, b.w * 0.55, b.h - 4 * s, 22 * s); ctx.fill();
+    // nightstand + lamp
+    const st = L.stand;
+    ctx.fillStyle = M.stand; rr(ctx, st.x, st.y, st.w, st.h, 10 * s); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(st.x + 14 * s, st.y + st.h * 0.35, st.w - 28 * s, 8 * s);
+    const lp = L.lamp;
+    ctx.fillStyle = M.trim; ctx.fillRect(lp.x - 6 * s, lp.y - 120 * s, 12 * s, 120 * s); ctx.fillRect(lp.x - 34 * s, lp.y - 12 * s, 68 * s, 12 * s);
+    ctx.fillStyle = M.lampShade; ctx.beginPath(); ctx.moveTo(lp.x - 40 * s, lp.y - 120 * s); ctx.lineTo(lp.x + 40 * s, lp.y - 120 * s); ctx.lineTo(lp.x + 26 * s, lp.y - 186 * s); ctx.lineTo(lp.x - 26 * s, lp.y - 186 * s); ctx.closePath(); ctx.fill();
+    // pull chain (moves when pulled)
+    const pullDip = Math.sin(seg(t, CUES.pull - 0.1, CUES.pull + 0.25) * Math.PI) * 18 * s;
+    ctx.strokeStyle = M.trim; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(lp.x + 22 * s, lp.y - 120 * s); ctx.lineTo(lp.x + 22 * s, lp.y - 70 * s + pullDip); ctx.stroke();
+    ctx.fillStyle = M.trim; ctx.beginPath(); ctx.arc(lp.x + 22 * s, lp.y - 66 * s + pullDip, 6 * s, 0, Math.PI * 2); ctx.fill();
+    if (lampK > 0) {
+      const g = ctx.createRadialGradient(lp.x, lp.y - 140 * s, 10, lp.x, lp.y - 140 * s, 620 * s);
+      g.addColorStop(0, M.lampOn.replace(/[\d.]+\)$/, (parseFloat(M.lampOn.match(/[\d.]+\)$/)[0]) * lampK * 2.2).toFixed(3) + ')')); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = `rgba(255,236,190,${0.85 * lampK})`; ctx.beginPath(); ctx.ellipse(lp.x, lp.y - 120 * s, 40 * s, 8 * s, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // moonlight patch across the bed (keeps the ending readable after the lamp goes off)
+    ctx.fillStyle = M.moonLight; ctx.beginPath(); ctx.moveTo(w.x, w.y + w.h); ctx.lineTo(w.x + w.w, w.y + w.h); ctx.lineTo(b.x + b.w * 0.9, b.y + b.h); ctx.lineTo(b.x - 40, b.y + b.h); ctx.closePath(); ctx.fill();
+  }
+
+  // ---------- performance ----------
+  function perform(t) {
+    const s = L.s, hip = [L.hip.x, L.hip.y];
+    const footRest = [[hip[0] + 118 * s, L.floorY - 8], [hip[0] + 88 * s, L.floorY - 8]];
+    const phoneHold = [hip[0] + 110 * s, hip[1] - 120 * s];
+    const lap = [hip[0] + 96 * s, hip[1] - 26 * s];
+    const standTop = [L.stand.x + L.stand.w * 0.32, L.stand.y - 8 * s];
+    const chain = [L.lamp.x + 22 * s, L.lamp.y - 66 * s];
+    const slump = ease(seg(t, 4.2, 7.2));
+    const lie = ease(seg(t, CUES.lie[0], CUES.lie[1]));
+    let torso = 0.12 + 0.22 * slump, head = 0.38 + 0.2 * slump;
+    let hand = phoneHold.slice(), phone = 'hand', phoneLit = 1;
+    // thumb scroll: tiny periodic lift of the phone hand while scrolling
+    if (t < CUES.lower[0]) hand[1] += Math.sin(t * 5.2) * 3 * s + slump * 30 * s;
+    const lower = ease(seg(t, CUES.lower[0], CUES.lower[1]));
+    const toStand = ease(seg(t, CUES.reachStand[0], CUES.reachStand[1]));
+    const rel = ease(seg(t, CUES.release[0], CUES.release[1]));
+    const toLamp = ease(seg(t, CUES.reachLamp[0], CUES.reachLamp[1]));
+    const retract = ease(seg(t, CUES.retract[0], CUES.retract[1]));
+    if (t >= CUES.lower[0]) {
+      const held = [phoneHold[0], phoneHold[1] + 30 * s];
+      hand = [lerp(held[0], lap[0], lower), lerp(held[1], lap[1], lower)];
+      head = lerp(head, 0.1, lower); torso = lerp(torso, 0.18, lower);
+    }
+    if (t >= CUES.reachStand[0]) { hand = [lerp(lap[0], standTop[0], toStand), lerp(lap[1], standTop[1] - 30 * s, toStand) + Math.sin(toStand * Math.PI) * -40 * s]; torso = lerp(0.18, 0.42, toStand); head = lerp(0.1, 0.25, toStand); }
+    if (t >= CUES.place - 0.15) { hand[1] = lerp(standTop[1] - 30 * s, standTop[1] - 12 * s, seg(t, CUES.place - 0.15, CUES.place)); }
+    if (t >= CUES.place) { phone = 'stand'; phoneLit = 1 - seg(t, CUES.place, CUES.place + 0.35); }
+    if (t >= CUES.release[0]) { hand = [lerp(standTop[0], lap[0], rel), lerp(standTop[1] - 12 * s, lap[1], rel)]; torso = lerp(0.42, 0.18, rel); }
+    if (t >= CUES.reachLamp[0]) { hand = [lerp(lap[0], chain[0], toLamp), lerp(lap[1], chain[1], toLamp)]; torso = lerp(0.18, 0.5, toLamp); head = lerp(0.25, 0.1, toLamp); }
+    if (t >= CUES.pull - 0.1 && t < CUES.retract[0]) { hand = [chain[0], chain[1] + Math.sin(seg(t, CUES.pull - 0.1, CUES.pull + 0.25) * Math.PI) * 18 * s]; }
+    if (t >= CUES.retract[0]) { hand = [lerp(chain[0], lap[0], retract), lerp(chain[1], lap[1], retract)]; torso = lerp(0.5, 0.18, retract); }
+    let feet = footRest, farHand = [hip[0] + 60 * s, hip[1] - 20 * s];
+    if (t < CUES.lower[0]) farHand = [phoneHold[0] - 18 * s, phoneHold[1] + 14 * s + slump * 30 * s];   // two-handed hold while scrolling
+    // lying down: torso swings back to the pillow, legs rise onto the bed
+    if (lie > 0) {
+      torso = lerp(torso, -1.42, lie); head = lerp(head, -0.12, lie);
+      const legUp = [[hip[0] + 205 * s, L.bed.y + 10 * s], [hip[0] + 195 * s, L.bed.y + 22 * s]];
+      feet = feet.map((f, i) => [lerp(f[0], legUp[i][0], lie), lerp(f[1], legUp[i][1], lie) - Math.sin(lie * Math.PI) * 60 * s]);
+      hand = [lerp(lap[0], hip[0] + 20 * s, lie), lerp(lap[1], hip[1] - 30 * s, lie)];
+      farHand = [lerp(farHand[0], hip[0] - 20 * s, lie), lerp(farHand[1], hip[1] - 26 * s, lie)];
+    }
+    const lampK = 1 - seg(t, CUES.pull, CUES.pull + 0.2);
+    return { hip, torso, head, hand, farHand, feet, phone, phoneLit, standTop, lampK };
+  }
+
+  function drawPhone(pf, p) {
+    const s = L.s;
+    if (pf.phone === 'hand') {
+      const [x, y] = pf.hand;
+      // screen light on the face side
+      const g = ctx.createRadialGradient(x, y - 30 * s, 4, x, y - 30 * s, 260 * s);
+      g.addColorStop(0, `rgba(200,238,255,${0.35 * pf.phoneLit})`); g.addColorStop(1, 'rgba(200,238,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(x - 300 * s, y - 330 * s, 600 * s, 600 * s);
+      ctx.save(); ctx.translate(x, y - 6 * s); ctx.rotate(-0.5);
+      ctx.fillStyle = '#10151f'; rr(ctx, -18 * s, -34 * s, 36 * s, 64 * s, 7 * s); ctx.fill();
+      ctx.fillStyle = M.phone; rr(ctx, -14 * s, -30 * s, 28 * s, 54 * s, 5 * s); ctx.fill();
+      ctx.restore();
+    } else {
+      const [x, y] = pf.standTop;
+      ctx.fillStyle = '#10151f'; rr(ctx, x - 34 * s, y - 4 * s, 68 * s, 12 * s, 5 * s); ctx.fill();       // screen down: unlit back
+      if (pf.phoneLit > 0) { ctx.fillStyle = `rgba(200,238,255,${0.6 * pf.phoneLit})`; ctx.fillRect(x - 30 * s, y + 8 * s, 60 * s, 3 * s); }
+    }
+  }
+
+  // ---------- time card (big, readable, with units) ----------
+  function timeCard(t) {
+    const k = seg(t, CUES.passage[0], CUES.passage[0] + 0.3), out = seg(t, CUES.passage[1] - 0.3, CUES.passage[1] + 0.1);
+    const a = Math.min(easeOut(k), 1 - out); if (a <= 0) return;
+    const pass = ease(seg(t, CUES.passage[0] + 0.3, CUES.passage[1] - 0.5));
+    const mins = Math.round(4 + pass * 93), hh = mins >= 60 ? 1 : 12, mm = mins % 60;
+    const label = `${hh}:${String(mm).padStart(2, '0')} AM`;
+    const s = PORTRAIT ? 1.1 : 1;
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(L.card.x, L.card.y); ctx.scale(lerp(0.92, 1, easeOut(k)) * s, lerp(0.92, 1, easeOut(k)) * s);
+    ctx.fillStyle = MOOD === 'warm' ? 'rgba(50,26,12,0.55)' : 'rgba(4,10,24,0.55)'; rr(ctx, -250, -95, 500, 190, 28); ctx.fill();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '800 110px "DejaVu Sans", Arial, sans-serif'; ctx.fillStyle = M.text; ctx.fillText(label, 0, -12);
+    ctx.fillStyle = M.accent; ctx.fillRect(-200, 62, 400 * pass, 8); ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(-200 + 400 * pass, 62, 400 * (1 - pass), 8);
+    ctx.restore(); ctx.textAlign = 'left';
+  }
+
+  // ---------- semantic captions: max two lines, keyword colour, short entry, settle ----------
+  const CAP_SIZE = PORTRAIT ? 72 : 60, SUB_SIZE = PORTRAIT ? 72 : 60;
+  // ?captions=0 hides in-page captions when they are burned in from cc.srt (tools/make_demo.py).
+  const SHOW_CAPTIONS = Q.get('captions') !== '0';
+  function captionAt(t) { return SHOW_CAPTIONS ? CAPS.find(c => t >= c.s && t < c.e) : undefined; }
+  function drawCaption(t) {
+    const c = captionAt(t); if (!c) return;
+    const kin = seg(t, c.s, c.s + 0.28), kout = seg(t, c.e - 0.3, c.e);
+    const a = Math.min(easeOut(kin), 1 - kout), sc = lerp(0.9, 1, back(kin));
+    const lh = CAP_SIZE * 1.22;
+    ctx.save(); ctx.globalAlpha = a;
+    const y0 = L.capY - (c.lines.length - 1) * lh;
+    c.lines.forEach((line, i) => {
+      ctx.font = `800 ${CAP_SIZE}px "DejaVu Sans", Arial, sans-serif`;
+      const words = line.split(' '), widths = words.map(w => ctx.measureText(w + ' ').width), total = widths.reduce((p, q) => p + q, 0) - ctx.measureText(' ').width;
+      ctx.translate(W / 2, y0 + i * lh); ctx.scale(sc, sc);
+      let x = -total / 2;
+      words.forEach((w, j) => {
+        const hot = c.key.includes(w);
+        // keyword gets one short pulse after entry, then holds
+        const pulse = hot ? 1 + 0.08 * Math.sin(clamp((t - c.s - 0.3) / 0.35) * Math.PI) : 1;
+        ctx.save(); ctx.translate(x + ctx.measureText(w).width / 2, 0); ctx.scale(pulse, pulse);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+        ctx.lineWidth = 12; ctx.strokeStyle = M.textEdge; ctx.strokeText(w, 0, 0);
+        if (hot) { ctx.shadowColor = M.accent; ctx.shadowBlur = 18; }
+        ctx.fillStyle = hot ? M.accent : M.text; ctx.fillText(w, 0, 0);
+        ctx.restore();
+        x += widths[j];
+      });
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    });
+    ctx.restore();
+  }
+
+  function renderAt(t) {
+    t = clamp(t, 0, DURATION - 1e-6);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const pf = perform(t);
+    // limited push-in on the decision (8.4-10.4), back out for the ending: camera serves the action
+    const push = ease(seg(t, 8.3, 9.6)) * (1 - ease(seg(t, 12.2, 13.6))) * 0.08;
+    const fx = pf.standTop[0], fy = pf.standTop[1] - 100;
+    ctx.save(); ctx.translate(fx, fy); ctx.scale(1 + push, 1 + push); ctx.translate(-fx, -fy);
+    room(t, pf.lampK);
+    // room dims after the lamp (never to black); the figure stays bright on top
+    const dim = 1 - pf.lampK; if (dim > 0) { ctx.fillStyle = M.dimTo; ctx.globalAlpha = dim; ctx.fillRect(-W, -H, 3 * W, 3 * H); ctx.globalAlpha = 1; }
+    // blanket edge drawn over legs when lying down (occlusion order)
+    const p = drawFigure({ hip: pf.hip, torso: pf.torso, head: pf.head, hands: [pf.hand, pf.farHand], feet: pf.feet });
+    drawPhone(pf, p);
+    if (t > CUES.lie[0] + 0.6) { const b = L.bed, s = L.s, k = ease(seg(t, CUES.lie[0] + 0.6, CUES.lie[1] + 0.4)); ctx.globalAlpha = k; ctx.fillStyle = M.blanket; rr(ctx, pf.hip[0] - 30 * s, b.y - 10 * s, 290 * s, b.h * 0.55, 24 * s); ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.restore();
+    timeCard(t);
+    // gentle vignette
+    const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+    v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.35)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+    drawCaption(t);
+  }
+  function texts(t) {
+    const c = captionAt(t); if (!c) return [];
+    ctx.font = `800 ${CAP_SIZE}px "DejaVu Sans", Arial, sans-serif`; const lh = CAP_SIZE * 1.22, y0 = L.capY - (c.lines.length - 1) * lh;
+    return c.lines.map((l, i) => { const w = ctx.measureText(l).width; return { text: l, x: W / 2 - w / 2, y: y0 + i * lh - CAP_SIZE, w, h: CAP_SIZE * 1.2 }; });
+  }
+  const ready = (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => true);
+  window.__scene = { duration: DURATION, fps: FPS, width: W, height: H, renderAt, ready, events: EVENTS, texts, mood: MOOD };
+  if (!CAPTURE) { let t0 = null; const loop = ts => { if (t0 === null) t0 = ts; renderAt(((ts - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; ready.then(() => requestAnimationFrame(loop)); }
+  else ready.then(() => renderAt(0));
+})();
+</script>
+</body>
+</html>

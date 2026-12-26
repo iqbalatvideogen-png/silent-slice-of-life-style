@@ -1,0 +1,33 @@
+{
+  "title": "Face Down",
+  "mood": "night",
+  "aspects": ["9:16", "16:9"],
+  "duration": 16.0,
+  "actions": [
+    {"id": "scroll", "prepare": 0.0, "contact": 0.0, "result": 4.0, "settle": 4.0, "what": "Thumb scrolls; posture loose"},
+    {"id": "slump", "prepare": 4.2, "contact": 4.2, "result": 7.2, "settle": 7.6, "what": "Torso and head sink as time passes"},
+    {"id": "place-phone", "prepare": 8.6, "contact": 9.6, "result": 9.95, "settle": 10.2, "what": "Phone placed screen-down on nightstand; screen light dies"},
+    {"id": "lamp-off", "prepare": 10.6, "contact": 11.5, "result": 11.7, "settle": 12.2, "what": "Pull chain; lamp light off, moonlight remains"},
+    {"id": "lie-down", "prepare": 12.4, "contact": 12.6, "result": 13.8, "settle": 14.2, "what": "Torso back to pillow, legs onto bed, blanket over"}
+  ],
+  "captions": [
+    {"start": 0.5, "end": 3.9, "lines": ["Just one more."], "keywords": ["one", "more."]},
+    {"start": 4.3, "end": 7.6, "lines": ["One more", "became ninety minutes."], "keywords": ["ninety"]},
+    {"start": 8.6, "end": 12.2, "lines": ["Tonight, the screen", "goes face down."], "keywords": ["face", "down."]},
+    {"start": 13.2, "end": 16.0, "lines": ["Sleep wins this one."], "keywords": ["Sleep"]}
+  ],
+  "cards": [
+    {"start": 4.0, "end": 7.6, "kind": "time", "from": "12:04 AM", "to": "1:37 AM", "evidence": "wall clock hands spin; posture slumps"}
+  ],
+  "sfx": [
+    {"t": 9.6, "cue": "place-phone", "name": "phone-on-wood-tap", "gain": -14},
+    {"t": 11.5, "cue": "lamp-off", "name": "lamp-pull-chain-click", "gain": -14},
+    {"t": 12.6, "cue": "lie-down", "name": "mattress-creak-sheet-rustle", "gain": -18}
+  ],
+  "music": [
+    {"t": 0.0, "mark": "bed in: soft keys"},
+    {"t": 7.6, "mark": "drop to a single note (the choice)"},
+    {"t": 13.2, "mark": "resolve chord"}
+  ],
+  "ambience": [{"start": 0.0, "end": 16.0, "name": "night room tone", "gain": -32}]
+}

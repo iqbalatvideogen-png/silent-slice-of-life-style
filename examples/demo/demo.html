@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Silent slice-of-life demo: The plant that waited</title>
+<style>
+  html, body { margin: 0; background: #000; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100vw; max-height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+// Demo film (34 s, 9:16 native, warm mood). Wordless: the story captions live in cc.srt and are burned in
+// by tools/make_demo.py, so the page draws none (keep y > 1480 clear). Original code. Frame = f(t).
+//  A 0-4.2    hook: a drooping plant; the figure walks past it, eyes on a glowing phone ("Later.")
+//  B 4.2-12   days pass: DAY 1 -> DAY 7, the window cycles day/night, three quick passes, leaves droop
+//  C 12-15.8  the last pass slows and stops; a leaf falls in front of the figure; a hesitation
+//  D 15.8-18.6 the phone goes face down on the shelf
+//  E 18.6-26  two hands lift the can, water reaches the soil, the plant lifts; the can goes back
+//  F 26-34    NEXT MORNING: sunlight, a new leaf unfolds, the figure leans in; hold
+(function () {
+  const Q = new URLSearchParams(location.search);
+  const PORTRAIT = Q.get('aspect') !== '16:9';            // this film is composed for 9:16
+  const CAPTURE = Q.get('capture') === '1';
+  const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+  const FPS = 30, DURATION = 34;
+  const stage = document.getElementById('stage'); stage.width = W; stage.height = H;
+  const ctx = stage.getContext('2d');
+
+  const M = { wall: '#c99d72', wallHi: '#d6ad83', trim: '#a9794f', floor: '#7d5034', wood: '#6b3f2a', woodHi: '#8a5a3a',
+    figure: '#fffaf2', glow: 'rgba(255,214,150,0.45)', edge: 'rgba(110,60,25,0.45)', phone: '#e8f6ff', accent: '#ffb54a',
+    text: '#fffaf0', pot: '#b4573e', potHi: '#c8664a', leaf: '#5c9a4a', leafDry: '#a3924a', leafNew: '#8fd06a', can: '#4f7f8f', water: 'rgba(170,220,255,0.9)' };
+
+  // ---------- helpers ----------
+  const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const ease = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  const easeOut = k => 1 - Math.pow(1 - k, 3);
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
+  function hexMix(a, b, k) { const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); const A = p(a), B = p(b); return `rgb(${A.map((v, i) => Math.round(lerp(v, B[i], k))).join(',')})`; }
+  const P2 = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k)];
+
+  // ---------- layout (9:16 native; a 16:9 fallback keeps the same set, wider) ----------
+  const OX = PORTRAIT ? 0 : 420, s = 1.25;
+  const L = { floorY: PORTRAIT ? 1450 : 980, shelf: { x: OX + 640, w: 380, top: PORTRAIT ? 1190 : 720 } };
+  L.shelf.h = L.floorY - L.shelf.top;
+  const POT = { x: OX + 860, base: L.shelf.top, w: 130, h: 115 };
+  const SOIL = [POT.x, POT.base - POT.h];
+  const PHONE_SPOT = [OX + 690, L.shelf.top - 6];
+  const CAN_SPOT = [OX + 745, L.shelf.top];
+  const WIN = { x: OX + 110, y: PORTRAIT ? 470 : 120, w: 430, h: 470 };
+  const HIP_Y = L.floorY - 250 * s * 0.98;
+  const STOP_X = OX + 560;
+
+  // ---------- figure (solid white, faceless; composed offscreen, glowed once) ----------
+  const figC = mk(W, H), fg = figC.getContext('2d');
+  const BL = { torso: 150, upper: 88, lower: 82, thigh: 108, shin: 104, head: 50 };
+  function ik(a, b, l1, l2, bend) { const dx = b[0] - a[0], dy = b[1] - a[1]; const d = Math.max(1, Math.min(Math.hypot(dx, dy), l1 + l2 - 0.5)); const ang = Math.atan2(dy, dx); const c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1); const k = ang + bend * Math.acos(c); return [a[0] + Math.cos(k) * l1, a[1] + Math.sin(k) * l1]; }
+  function stroke(c, pts, w) { c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]); c.stroke(); }
+  function drawFigure(o) {
+    const a = o.torso, hip = o.hip;
+    const neck = [hip[0] + Math.sin(a) * BL.torso * s, hip[1] - Math.cos(a) * BL.torso * s];
+    const sh = P2(hip, neck, 0.86 - (o.shrug || 0) * 0.06);
+    const ha = a + (o.head || 0);
+    const head = [neck[0] + Math.sin(ha) * (BL.head + 14) * s, neck[1] - Math.cos(ha) * (BL.head + 14) * s];
+    const knees = o.feet.map(f => ik(hip, f, BL.thigh * s, BL.shin * s, -1));
+    const elbows = o.hands.map(h => ik(sh, h, BL.upper * s, BL.lower * s, 1));
+    fg.clearRect(0, 0, W, H); fg.strokeStyle = M.figure; fg.fillStyle = M.figure;
+    stroke(fg, [hip, knees[1], o.feet[1]], 40 * s); stroke(fg, [sh, elbows[1], o.hands[1]], 32 * s);
+    stroke(fg, [hip, neck], 64 * s);
+    fg.beginPath(); fg.ellipse(hip[0], hip[1] - 6 * s, 40 * s, 30 * s, a, 0, Math.PI * 2); fg.fill();
+    stroke(fg, [hip, knees[0], o.feet[0]], 42 * s); stroke(fg, [sh, elbows[0], o.hands[0]], 34 * s);
+    fg.beginPath(); fg.arc(head[0], head[1], BL.head * s, 0, Math.PI * 2); fg.fill();
+    ctx.save(); ctx.shadowColor = M.glow; ctx.shadowBlur = 34 * s; ctx.drawImage(figC, 0, 0); ctx.restore();
+    ctx.drawImage(figC, 0, 0);
+    ctx.save(); ctx.globalCompositeOperation = 'destination-over'; ctx.shadowColor = M.edge; ctx.shadowBlur = 6; ctx.drawImage(figC, 0, 0); ctx.restore();
+    return { head, sh };
+  }
+  // walk with planted feet: constant root speed, stance foot fixed in world space, swing lifts 34 px
+  function walk(x0, x1, t0, t1, t, cycle = 0.92) {
+    const k = clamp((t - t0) / (t1 - t0)), x = lerp(x0, x1, k), moving = t > t0 && t < t1;
+    const stride = Math.abs(x1 - x0) / ((t1 - t0) / cycle), ph = ((t - t0) / cycle) % 1;
+    const feet = [0, 0.5].map(o => {
+      if (!moving) return [x + (o ? -26 : 26), L.floorY];
+      const p = (ph + o) % 1;
+      if (p < 0.5) return [x + lerp(stride / 4, -stride / 4, p / 0.5), L.floorY];
+      const q = (p - 0.5) / 0.5; return [x + lerp(-stride / 4, stride / 4, q), L.floorY - Math.sin(q * Math.PI) * 34];
+    });
+    const bob = moving ? Math.abs(Math.cos(ph * Math.PI * 2)) * 10 : 0;
+    return { x, feet, moving, swing: moving ? Math.sin(ph * Math.PI * 2) : 0, bob };
+  }
+
+  // ---------- story clock ----------
+  // the three quick passes during the week and the final pass that stops
+  const PASSES = [[0.3, 4.2, -160, OX + 1240], [5.0, 6.7, -160, OX + 1240], [7.5, 9.0, -160, OX + 1240], [9.8, 11.2, -160, OX + 1240]];
+  const DAY = t => t < 4.4 ? 1 : Math.min(7, 1 + Math.floor(seg(t, 4.4, 11.6) * 6.999));
+  const night = t => {                                   // 0 day .. 1 night, cycles during the week
+    if (t < 4.4) return 0.15; if (t >= 26.2) return 0;
+    if (t < 11.6) return 0.5 - 0.5 * Math.cos(seg(t, 4.4, 11.6) * Math.PI * 2 * 6);
+    return 0.15;
+  };
+  function droop(t) {
+    let d = lerp(0.45, 0.92, seg(t, 4.4, 11.6));
+    d = lerp(d, 0.18, ease(seg(t, 21.0, 24.6)));
+    d = lerp(d, 0.0, ease(seg(t, 26.4, 28.0)));
+    return d;
+  }
+
+  // ---------- room ----------
+  function room(t) {
+    const n = night(t);
+    ctx.fillStyle = hexMix(M.wall, '#5a4a52', n * 0.55); ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = M.wallHi; ctx.globalAlpha = 0.35 * (1 - n * 0.5);
+    for (let x = 0; x < W; x += 120 * s) ctx.fillRect(x, 0, 46 * s, L.floorY);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = M.trim; ctx.fillRect(0, L.floorY - 24 * s, W, 24 * s);
+    ctx.fillStyle = hexMix(M.floor, '#3a2a24', n * 0.5); ctx.fillRect(0, L.floorY, W, H - L.floorY);
+    ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 3;
+    for (let k = 0; k < 6; k++) { const y = L.floorY + 30 + k * k * 12; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // window: day sky with sun / night sky with moon, swapping as days pass
+    const w = WIN;
+    ctx.fillStyle = M.trim; rr(ctx, w.x - 18, w.y - 18, w.w + 36, w.h + 36, 14); ctx.fill();
+    ctx.fillStyle = hexMix(t >= 26.2 ? '#f6d9a8' : '#9cc3dd', '#27325a', n); ctx.fillRect(w.x, w.y, w.w, w.h);
+    if (n < 0.5) { ctx.fillStyle = `rgba(255,236,170,${1 - n * 2})`; ctx.beginPath(); ctx.arc(w.x + w.w * 0.3, w.y + w.h * 0.28, 46, 0, Math.PI * 2); ctx.fill(); }
+    else { ctx.fillStyle = `rgba(246,239,216,${(n - 0.5) * 2})`; ctx.beginPath(); ctx.arc(w.x + w.w * 0.7, w.y + w.h * 0.3, 40, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = hexMix('#9cc3dd', '#27325a', n); ctx.beginPath(); ctx.arc(w.x + w.w * 0.7 + 18, w.y + w.h * 0.3 - 10, 36, 0, Math.PI * 2); ctx.fill(); }
+    ctx.strokeStyle = M.trim; ctx.lineWidth = 16; ctx.beginPath(); ctx.moveTo(w.x + w.w / 2, w.y); ctx.lineTo(w.x + w.w / 2, w.y + w.h); ctx.moveTo(w.x, w.y + w.h * 0.5); ctx.lineTo(w.x + w.w, w.y + w.h * 0.5); ctx.stroke();
+    ctx.fillStyle = '#b4573e'; ctx.beginPath(); ctx.moveTo(w.x + w.w + 40, w.y - 30); ctx.quadraticCurveTo(w.x + w.w - 30, w.y + w.h * 0.5, w.x + w.w + 10, w.y + w.h + 40); ctx.lineTo(w.x + w.w + 60, w.y + w.h + 40); ctx.lineTo(w.x + w.w + 60, w.y - 30); ctx.fill();
+    // morning sunbeam across the room in the payoff
+    const sun = seg(t, 26.2, 27.4);
+    if (sun > 0) { ctx.fillStyle = `rgba(255,236,190,${0.30 * sun})`; ctx.beginPath(); ctx.moveTo(w.x, w.y); ctx.lineTo(w.x + w.w, w.y); ctx.lineTo(OX + 1080, L.floorY + 120); ctx.lineTo(OX + 300, L.floorY + 120); ctx.closePath(); ctx.fill(); }
+    // shelf: top board, side panels, lower board
+    const sh = L.shelf;
+    ctx.fillStyle = M.wood; rr(ctx, sh.x, sh.top, sh.w, 26, 6); ctx.fill();
+    ctx.fillRect(sh.x + 14, sh.top + 20, 22, sh.h - 20); ctx.fillRect(sh.x + sh.w - 36, sh.top + 20, 22, sh.h - 20);
+    ctx.fillStyle = M.woodHi; ctx.fillRect(sh.x + 30, sh.top + sh.h * 0.55, sh.w - 60, 18);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(sh.x + 8, sh.top + 26, sh.w - 16, 8);
+    // books on the lower board (low contrast)
+    [['#8a5a3a', 34, 120], ['#a9794f', 28, 100], ['#6b3f2a', 40, 130], ['#b4573e', 26, 92]].forEach(([c, bw, bh], i) => { ctx.fillStyle = c; ctx.fillRect(sh.x + 60 + i * 46, sh.top + sh.h * 0.55 - bh, bw, bh); });
+  }
+
+  // ---------- the plant ----------
+  const STEMS = [[-0.55, 230], [-0.22, 290], [0.05, 320], [0.3, 280], [0.6, 220]];
+  function leafAt(p, ang, size, col) { ctx.save(); ctx.translate(p[0], p[1]); ctx.rotate(ang); ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(size * 0.9, 0, size, size * 0.42, 0, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = 'rgba(40,60,20,0.45)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(size * 1.7, 0); ctx.stroke(); ctx.restore(); }
+  function plant(t) {
+    const d = droop(t), col = hexMix(M.leaf, M.leafDry, clamp(d * 1.1)), [bx, by] = SOIL;
+    // stems: quadratic curves whose tips fall as the plant droops
+    STEMS.forEach(([a, len], i) => {
+      if (i === 4 && t >= 13.6) return;                       // this stem's leaf has fallen (drawn separately)
+      const lean = a * (1 + 1.3 * d), l = len * (1 - 0.18 * d);
+      const mid = [bx + Math.sin(lean) * l * 0.55, by - Math.cos(lean * 0.6) * l * 0.62];
+      const tip = [bx + Math.sin(lean) * l * (0.8 + 0.5 * d), by - l * (1 - 1.35 * d) * Math.cos(lean * 0.5)];
+      ctx.strokeStyle = hexMix('#4f7f3a', '#8a7a3a', d); ctx.lineWidth = 7; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(bx + (i - 2) * 8, by); ctx.quadraticCurveTo(mid[0], mid[1], tip[0], tip[1]); ctx.stroke();
+      const tang = Math.atan2(tip[1] - mid[1], tip[0] - mid[0]);
+      leafAt(tip, tang, 56, col); leafAt(mid, tang + (a < 0 ? -0.9 : 0.9), 44, col);
+    });
+    // the new leaf the next morning
+    const nl = easeOut(seg(t, 28.0, 29.4));
+    if (nl > 0) { ctx.strokeStyle = '#4f7f3a'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + 6, by - 330 * nl); ctx.stroke(); leafAt([bx + 6, by - 330 * nl], -1.2 - 0.4 * (1 - nl), 34 * nl, M.leafNew); leafAt([bx + 6, by - 330 * nl], -1.95 + 0.4 * (1 - nl), 30 * nl, M.leafNew); }
+    // pot over the stem bases
+    ctx.fillStyle = M.pot; ctx.beginPath(); ctx.moveTo(POT.x - POT.w / 2, POT.base - POT.h); ctx.lineTo(POT.x + POT.w / 2, POT.base - POT.h); ctx.lineTo(POT.x + POT.w * 0.38, POT.base); ctx.lineTo(POT.x - POT.w * 0.38, POT.base); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = M.potHi; rr(ctx, POT.x - POT.w / 2 - 8, POT.base - POT.h - 4, POT.w + 16, 26, 6); ctx.fill();
+    const wet = seg(t, 20.8, 22.0);
+    ctx.fillStyle = hexMix('#8a6a4a', '#4a3424', wet); ctx.beginPath(); ctx.ellipse(POT.x, POT.base - POT.h + 2, POT.w / 2 - 4, 8, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // the leaf that falls in front of the figure (the trigger)
+  function fallingLeaf(t) {
+    if (t < 13.6) return;
+    const k = seg(t, 13.6, 14.9), x = lerp(SOIL[0] + 180, STOP_X + 130, k) + Math.sin(k * 9) * 30, y = lerp(SOIL[1] - 120, L.floorY - 8, easeOut(k));
+    leafAt([x, y], k < 1 ? Math.sin(k * 11) * 0.8 : 0.1, 34, M.leafDry);
+  }
+
+  // ---------- performance ----------
+  function perform(t) {
+    let hip = [STOP_X, HIP_Y], torso = 0.04, head = 0.0, feet, hand, far, shrug = 0;
+    let phone = null;                                        // world position of the phone, or null when placed
+    const pass = PASSES.find(p => t >= p[0] - 0.01 && t <= p[1] + 0.01);
+    if (t < 11.6 && !pass) return null;                       // off screen between passes
+    if (pass) {
+      const w = walk(pass[2], pass[3], pass[0], pass[1], t, 0.92 * (pass[1] - pass[0]) / 3.9 + 0.3);
+      hip = [w.x, HIP_Y + w.bob]; feet = w.feet; torso = 0.08; head = 0.42;                    // head down, toward the phone
+      hand = [w.x + 70 * s, hip[1] - 105 * s]; far = [w.x - 30 * s - w.swing * 40, hip[1] + 40 * s];
+      phone = hand;
+      return { hip, torso, head, feet, hands: [hand, far], phone, lit: 1, shrug };
+    }
+    // the last pass: walks in, slows, stops at STOP_X with both feet planted
+    const w = walk(-160, STOP_X, 12.0, 14.0, Math.min(t, 14.0), 0.92);
+    hip = [w.x, HIP_Y + (t < 14 ? w.bob : 0)]; feet = w.feet; torso = 0.08; head = 0.42;
+    hand = [hip[0] + 70 * s, hip[1] - 105 * s]; far = [hip[0] - 30 * s - w.swing * 40, hip[1] + 40 * s];
+    // the leaf falls (13.6-14.9): head follows it down, then a hesitation, hand stops before lowering
+    const look = ease(seg(t, 13.9, 14.6)); head = lerp(0.42, 0.62, look); torso = lerp(0.08, 0.16, look);
+    const lift = ease(seg(t, 14.9, 15.5)); head = lerp(head, 0.1, lift); torso = lerp(torso, 0.06, lift);
+    const hes = seg(t, 15.0, 15.4) * (1 - seg(t, 15.4, 15.8)); hand = [hand[0], hand[1] + 26 * hes];
+    phone = hand;
+    // D: phone face down on the shelf
+    const reachP = ease(seg(t, 15.8, 16.6)), rel = ease(seg(t, 16.8, 17.4));
+    const rest = [hip[0] + 40 * s, hip[1] + 60 * s];
+    if (t >= 15.8) { hand = P2([hip[0] + 70 * s, hip[1] - 105 * s], [PHONE_SPOT[0], PHONE_SPOT[1] - 14], reachP); torso = lerp(0.06, 0.22, reachP); phone = hand; }
+    if (t >= 16.6) { phone = null; }
+    if (t >= 16.8) { hand = P2([PHONE_SPOT[0], PHONE_SPOT[1] - 14], rest, rel); torso = lerp(0.22, 0.06, rel); }
+    // E: two hands to the can, lift, tilt over the pot, pour, set it back
+    const grab = ease(seg(t, 18.6, 19.3)), lift2 = ease(seg(t, 19.5, 20.3)), down = ease(seg(t, 23.6, 24.4)), let2 = ease(seg(t, 24.5, 25.1));
+    const CAN_UP = [SOIL[0] - 70, SOIL[1] - 120];
+    let can = { x: CAN_SPOT[0], y: CAN_SPOT[1], tilt: 0 };
+    if (t >= 18.6) {
+      const handle = (c, k) => [c.x - 12 + (k ? 34 : 0), c.y - 70];
+      hand = P2(rest, handle(can, 1), grab); far = P2([hip[0] - 30 * s, hip[1] + 40 * s], handle(can, 0), ease(seg(t, 18.9, 19.4)));
+      torso = lerp(0.06, 0.24, grab); head = lerp(0.1, 0.25, grab);
+      if (t >= 19.5) {
+        const pos = P2([CAN_SPOT[0], CAN_SPOT[1]], CAN_UP, lift2), back = P2(CAN_UP, [CAN_SPOT[0], CAN_SPOT[1]], down);
+        const c0 = t < 23.6 ? pos : back;
+        can = { x: c0[0], y: c0[1], tilt: (t < 23.6 ? ease(seg(t, 20.0, 20.5)) : 1 - ease(seg(t, 23.3, 23.7))) * 0.62 };
+        hand = handle(can, 1); far = handle(can, 0); torso = 0.24; head = 0.3;
+      }
+      if (t >= 24.5) { hand = P2([CAN_SPOT[0] + 22, CAN_SPOT[1] - 70], rest, let2); far = P2([CAN_SPOT[0] - 12, CAN_SPOT[1] - 70], [hip[0] - 30 * s, hip[1] + 40 * s], let2); torso = lerp(0.24, 0.02, let2); head = lerp(0.3, -0.05, let2); }
+      shrug = ease(seg(t, 25.1, 25.7));                             // relief: shoulders rise
+    }
+    // F: next morning, the figure leans in to the new leaf
+    if (t >= 26.0) {
+      const lean = ease(seg(t, 29.6, 30.6));
+      torso = lerp(0.02, 0.2, lean); head = lerp(-0.05, 0.28, lean); shrug = lerp(1, 0.6, lean);
+      hand = rest; far = [hip[0] - 30 * s, hip[1] + 40 * s];
+    }
+    return { hip, torso, head, feet, hands: [hand, far], phone, lit: 1, shrug, can };
+  }
+  function drawCan(c) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.tilt);
+    ctx.fillStyle = M.can; rr(ctx, -40, -66, 80, 66, 10); ctx.fill();
+    ctx.strokeStyle = M.can; ctx.lineWidth = 9; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(36, -40); ctx.lineTo(92, -82); ctx.stroke();   // spout
+    ctx.beginPath(); ctx.arc(-4, -66, 28, Math.PI, 0); ctx.stroke();                                                                      // handle
+    ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(-32, -58, 10, 50);
+    ctx.restore();
+    const sp = [c.x + Math.cos(c.tilt) * 92 - Math.sin(c.tilt) * -82, c.y + Math.sin(c.tilt) * 92 + Math.cos(c.tilt) * -82];
+    return sp;
+  }
+  function drawPhone(p, lit, placed) {
+    if (placed) {
+      ctx.fillStyle = '#10151f'; rr(ctx, PHONE_SPOT[0] - 40, PHONE_SPOT[1] - 6, 80, 14, 5); ctx.fill();   // screen down: unlit back
+      return;
+    }
+    const [x, y] = p;
+    const g = ctx.createRadialGradient(x, y - 40, 4, x, y - 40, 300);
+    g.addColorStop(0, `rgba(200,238,255,${0.32 * lit})`); g.addColorStop(1, 'rgba(200,238,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - 320, y - 360, 640, 640);
+    ctx.save(); ctx.translate(x, y - 8); ctx.rotate(-0.5);
+    ctx.fillStyle = '#10151f'; rr(ctx, -22, -42, 44, 78, 8); ctx.fill();
+    ctx.fillStyle = M.phone; rr(ctx, -17, -37, 34, 66, 6); ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------- time cards ----------
+  let BOXES = [];
+  function card(label, a, prog, size) {
+    if (a <= 0) return;
+    const cx = W / 2, cy = PORTRAIT ? 300 : 150;
+    ctx.save(); ctx.globalAlpha = a; ctx.font = `800 ${size}px "DejaVu Sans", Arial, sans-serif`;
+    const tw = ctx.measureText(label).width, bw = Math.max(500, tw + 90);
+    ctx.fillStyle = 'rgba(50,26,12,0.55)'; rr(ctx, cx - bw / 2, cy - 95, bw, 190, 28); ctx.fill();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = M.text; ctx.fillText(label, cx, cy - 12);
+    if (prog !== null) { ctx.fillStyle = M.accent; ctx.fillRect(cx - 200, cy + 58, 400 * prog, 8); ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(cx - 200 + 400 * prog, cy + 58, 400 * (1 - prog), 8); }
+    ctx.restore();
+    BOXES.push({ text: label, x: cx - tw / 2, y: cy - 12 - size * 0.55, w: tw, h: size * 1.1 });
+  }
+
+  // ---------- events: library names, gain_db, at contact times ----------
+  const EVENTS = [];
+  {
+    const E = (t, sfx, db) => EVENTS.push({ t: +t.toFixed(3), sfx, gain_db: db });
+    // footsteps: every planted step of every pass
+    PASSES.concat([[12.0, 14.0, -160, STOP_X]]).forEach(([t0, t1], i) => { const cyc = i === 4 ? 0.92 : 0.92 * (t1 - t0) / 3.9 + 0.3; for (let k = 1; t0 + k * cyc / 2 < t1; k++) E(t0 + k * cyc / 2, 'tick', i === 0 || i === 4 ? -16 : -22); });
+    E(4.4, 'whoosh', -14); for (let d = 2; d <= 7; d++) E(4.4 + (d - 1) * 7.2 / 6, 'click', -18);
+    E(12.0, 'swell', -18); E(13.6, 'paper', -10); E(14.9, 'thud', -18);
+    E(16.6, 'click', -8); E(19.4, 'pop', -14); E(20.5, 'riser', -16); E(24.4, 'thud', -12);
+    E(26.2, 'whoosh', -16); E(28.0, 'chime', -8); E(30.4, 'swell', -14);
+  }
+
+  function renderAt(t) {
+    t = clamp(t, 0, DURATION - 1e-6);
+    BOXES = [];
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const pf = perform(t);
+    // one limited push toward the decision (the shelf), eased back for the payoff
+    const push = ease(seg(t, 14.4, 15.8)) * (1 - ease(seg(t, 25.0, 26.4))) * 0.08;
+    const fx = OX + 760, fy = L.shelf.top - 150;
+    ctx.save(); ctx.translate(fx, fy); ctx.scale(1 + push, 1 + push); ctx.translate(-fx, -fy);
+    room(t);
+    plant(t);
+    const placed = t >= 16.6;
+    if (placed) drawPhone(null, 0, true);
+    const can = pf && pf.can ? pf.can : { x: CAN_SPOT[0], y: CAN_SPOT[1], tilt: 0 };
+    const spout = drawCan(can);
+    // water: a falling arc of drops from the spout to the soil while tilted
+    if (t > 20.5 && t < 23.4) {
+      for (let i = 0; i < 16; i++) { const u = ((t * 2.4 + i / 16) % 1), x = lerp(spout[0], SOIL[0] - 6, u), y = lerp(spout[1], SOIL[1], u * u) + Math.sin(u * Math.PI) * -10; ctx.fillStyle = M.water; ctx.beginPath(); ctx.ellipse(x, y, 5, 8, 0, 0, Math.PI * 2); ctx.fill(); }
+    }
+    // a soft shade over the room at night (never over the figure)
+    const n = night(t); if (n > 0.2) { ctx.fillStyle = `rgba(30,24,50,${(n - 0.2) * 0.35})`; ctx.fillRect(-W, -H, 3 * W, 3 * H); }
+    fallingLeaf(t);
+    if (pf) {
+      ctx.fillStyle = 'rgba(60,30,15,0.25)'; ctx.beginPath(); ctx.ellipse(pf.hip[0], L.floorY + 4, 110, 16, 0, 0, Math.PI * 2); ctx.fill();
+      drawFigure({ hip: pf.hip, torso: pf.torso, head: pf.head, hands: pf.hands, feet: pf.feet, shrug: pf.shrug });
+      if (pf.phone) drawPhone(pf.phone, pf.lit, false);
+    }
+    ctx.restore();
+    // time cards: the week, then the next morning
+    const wk = Math.min(easeOut(seg(t, 4.4, 4.7)), 1 - seg(t, 11.4, 11.8));
+    card(`DAY ${DAY(t)}`, wk, seg(t, 4.4, 11.6), 110);
+    card('NEXT MORNING', Math.min(easeOut(seg(t, 26.2, 26.5)), 1 - seg(t, 28.6, 29.0)), null, 92);
+    const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+    v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.35)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+    const f = Math.max(1 - seg(t, 0, 0.3), seg(t, DURATION - 0.5, DURATION) * 0.6);
+    if (f > 0) { ctx.fillStyle = `rgba(20,10,5,${f})`; ctx.fillRect(0, 0, W, H); }
+  }
+  function texts(t) { renderAt(t); return BOXES.slice(); }
+  const ready = (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => true);
+  window.__scene = { duration: DURATION, fps: FPS, width: W, height: H, renderAt, ready, events: EVENTS, texts };
+  if (!CAPTURE) { let t0 = null; const loop = ts => { if (t0 === null) t0 = ts; renderAt(((ts - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; ready.then(() => requestAnimationFrame(loop)); }
+  else ready.then(() => renderAt(0));
+})();
+</script>
+</body>
+</html>
